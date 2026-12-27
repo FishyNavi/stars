@@ -100,7 +100,6 @@ fn run<W: io::Write>(w: &mut W) -> io::Result<()> {
     remove_in_range(&mut bodies, Vec3::splat(0.0), 5.0);
     let mut camera = Camera {
         pos: Vec3::splat(0.0),
-        vel: Vec3::splat(0.0),
         rot: ARGS.camera_start,
     };
     execute!(
@@ -334,7 +333,6 @@ fn dim((r, g, b): (u8, u8, u8), factor: f32) -> Color {
 }
 struct Camera {
     pos: Vec3,
-    vel: Vec3,
     rot: Vec3,
 }
 
