@@ -12,7 +12,7 @@ Pretty much everything is configurable and can be passed as argument to command,
 ## Usage
 1. Download the latest binary from releases:
    ```sh
-   curl -LO # release url here
+   curl -LO https://github.com/FishyNavi/stars/releases/download/v1.0.0/stars
    ```
 2. Make executable and run:
    ```sh
