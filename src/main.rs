@@ -5,11 +5,11 @@ use crossterm::{
     style::{self, Color},
     terminal::{self},
 };
-use glam::{EulerRot, IVec2, Quat, Vec2, Vec3, ivec2, vec2};
+use glam::{EulerRot, IVec2, Quat, Vec2, Vec3, ivec2, vec2, vec3};
 use rand::random_range;
-const HEIGHT: i32 = 20;
-const WIDTH: i32 = 100;
-const AMOUNT: usize = 100;
+const HEIGHT: i32 = 100;
+const WIDTH: i32 = 200;
+const AMOUNT: usize = 300;
 const RANGE: f32 = 600.;
 const DOTS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 
@@ -213,28 +213,53 @@ impl Frame {
 fn run<W: io::Write>(w: &mut W) -> io::Result<()> {
     let mut bodies = Vec::new();
     spawn_bodies(&mut bodies);
-    let camera = Camera {
+    remove_in_range(&mut bodies, Vec3::splat(0.0), 5.0);
+    let mut camera = Camera {
         pos: Vec3::splat(0.0),
         vel: Vec3::splat(0.0),
         rot: Vec3::splat(0.0),
     };
-    execute!(w, terminal::EnterAlternateScreen)?;
+    execute!(
+        w,
+        terminal::EnterAlternateScreen,
+        style::SetBackgroundColor(Color::Rgb { r: 0, g: 0, b: 0 }),
+        terminal::Clear(terminal::ClearType::All)
+    )?;
     loop {
+        queue!(
+            w,
+            cursor::Hide,
+            style::SetBackgroundColor(Color::Rgb { r: 0, g: 0, b: 0 })
+        )?;
         bodies.iter_mut().for_each(|b| b.tick());
-
-        let visible: Vec<_> = bodies
+        camera.rot.y += 0.001;
+        let mut visible: Vec<_> = bodies
             .iter()
             .filter_map(|b| {
                 let (p, depth) = perspective_project(b.pos(), &camera)?;
                 Some((b, normalize_coord(p), depth))
             })
             .collect();
+        visible.sort_by(|a, b| b.2.total_cmp(&a.2));
+
         let mut frame = Frame::new();
+        for body in &bodies {
+            let trail = body.trail();
+            let len = trail.len() as f32;
+            for (i, &point) in trail.iter().enumerate().rev() {
+                if let Some((p, _)) = perspective_project(point, &camera) {
+                    let strength = (1.0 - i as f32 / len) * body.fade();
+                    if strength > 0.1 {
+                        frame.dot(normalize_coord(p), dim((180, 225, 255), strength));
+                    }
+                }
+            }
+        }
         for (body, screen, depth) in visible {
             body.draw(&mut frame, screen, depth);
         }
         frame.print(w)?;
-        sleep(Duration::from_millis(100));
+        sleep(Duration::from_millis(10));
     }
 }
 fn normalize_coord(pos: Vec2) -> Vec2 {
@@ -245,7 +270,7 @@ fn normalize_coord(pos: Vec2) -> Vec2 {
 }
 fn perspective_project(pos: Vec3, camera: &Camera) -> Option<(Vec2, f32)> {
     let near = 0.1;
-    let fov = 90f32.to_radians();
+    let fov = 120f32.to_radians();
     let focal = 1.0 / (fov / 2.0).tan();
 
     let rot = Quat::from_euler(EulerRot::YXZ, camera.rot.y, camera.rot.x, camera.rot.z);
@@ -259,7 +284,7 @@ fn random_pos(range: Vec3) -> Vec3 {
     Vec3 {
         x: random_range(-x..x),
         y: random_range(-y..y),
-        z: random_range(5.0..z),
+        z: random_range(-z..z),
     }
 }
 
@@ -267,10 +292,10 @@ fn spawn_bodies(bodies: &mut Vec<Box<dyn Celestial>>) {
     for _ in 0..AMOUNT {
         let pos: Vec3 = random_pos(Vec3::splat(RANGE));
         let mut vel = Vec3::splat(0.);
-        vel.z = -10.;
+        // vel.z = -0.1;
         let symbol = match random_range(0..15) {
-            0 => Some('+'),
-            1 => Some('✦'),
+            // 0 => Some('+'),
+            // 1 => Some('✦'),
             _ => None,
         };
 
@@ -278,9 +303,16 @@ fn spawn_bodies(bodies: &mut Vec<Box<dyn Celestial>>) {
             pos,
             vel,
             size: 150.0,
-            color: (255, 0, 255),
+            color: (
+                random_range(50..255),
+                random_range(50..255),
+                random_range(50..255),
+            ),
             symbol,
         }));
+    }
+    for _ in 0..10 {
+        bodies.push(Box::new(Comet::new()));
     }
 }
 fn remove_in_range(bodies: &mut Vec<Box<dyn Celestial>>, origin: Vec3, range: f32) {
@@ -291,6 +323,12 @@ trait Celestial {
     fn pos(&self) -> Vec3;
     fn tick(&mut self);
     fn draw(&self, frame: &mut Frame, screen: Vec2, depth: f32);
+    fn trail(&self) -> Vec<Vec3> {
+        Vec::new()
+    }
+    fn fade(&self) -> f32 {
+        1.0
+    }
 }
 
 #[derive(Debug)]
@@ -308,7 +346,7 @@ impl Celestial for Star {
     }
     fn tick(&mut self) {
         self.pos += self.vel;
-        if self.pos.z <= 5. {
+        if self.pos.z <= -RANGE {
             self.pos.z = RANGE
         }
     }
@@ -320,7 +358,7 @@ impl Celestial for Star {
         };
         let r = (self.size / depth).min(6.0);
 
-        if r >= 1.5 {
+        if r >= 1.0 {
             frame.ball(screen, r, color);
         } else if let Some(ch) = self.symbol {
             frame.set(screen.floor().as_ivec2(), ch, color);
@@ -329,7 +367,80 @@ impl Celestial for Star {
         }
     }
 }
+#[derive(Debug)]
+struct Comet {
+    pos: Vec3,
+    vel: Vec3,
+    size: f32,
+    color: (u8, u8, u8),
+    symbol: Option<char>,
+    age: u32,
+    life: u32,
+}
+impl Comet {
+    fn new() -> Self {
+        Comet {
+            pos: vec3(
+                random_range(-RANGE / 1.5..RANGE / 1.5),
+                random_range(-RANGE / 1.5..RANGE / 1.5),
+                random_range(-RANGE / 1.5..RANGE / 1.5),
+            ),
+            vel: random_pos(Vec3::splat(1.0) * 1.0),
+            size: 50.0,
+            color: (180, 225, 255),
+            symbol: Some('@'),
+            age: 0,
+            life: random_range(150..600),
+        }
+    }
+}
+impl Celestial for Comet {
+    fn pos(&self) -> Vec3 {
+        self.pos
+    }
+    fn tick(&mut self) {
+        self.pos += self.vel;
+        self.age += 1;
+        if self.age >= self.life {
+            *self = Comet::new();
+        }
+    }
+    fn draw(&self, frame: &mut Frame, screen: Vec2, depth: f32) {
+        if self.fade() < 0.1 {
+            return;
+        }
+        let color = dim(self.color, (1.0 - depth / RANGE).max(0.15) * self.fade());
+        let radius = (self.size / depth).min(6.0);
 
+        if radius >= 1.0 {
+            frame.ball(screen, radius, color);
+        } else {
+            frame.set(screen.floor().as_ivec2(), self.symbol.unwrap_or('@'), color);
+        }
+    }
+    fn fade(&self) -> f32 {
+        let fade_in = self.age as f32 / 40.0;
+        let fade_out = (self.life - self.age) as f32 / 40.0;
+        let near_camera = self.pos.z / 50.0;
+        fade_in.min(fade_out).min(near_camera).clamp(0.0, 1.0)
+    }
+    fn trail(&self) -> Vec<Vec3> {
+        (1..120)
+            .filter(|k| *k < 50 || k % 3 == 0)
+            .map(|k| k as f32 * 0.25)
+            .take_while(|&t| t <= self.age as f32)
+            .map(|t| self.pos - self.vel * t)
+            .collect()
+    }
+}
+fn dim((r, g, b): (u8, u8, u8), factor: f32) -> Color {
+    let f = |c: u8| (c as f32 * factor.clamp(0.0, 1.0)) as u8;
+    Color::Rgb {
+        r: f(r),
+        g: f(g),
+        b: f(b),
+    }
+}
 struct Camera {
     pos: Vec3,
     vel: Vec3,
