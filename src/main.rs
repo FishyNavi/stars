@@ -1,104 +1,249 @@
 use std::{io, thread::sleep, time::Duration};
 
 use crossterm::{
-    self, cursor, execute, queue, style,
-    terminal::{self, ClearType},
+    self, cursor, execute, queue,
+    style::{self, Color},
+    terminal::{self},
 };
 use glam::{EulerRot, IVec2, Quat, Vec2, Vec3, ivec2, vec2};
 use rand::random_range;
-const HEIGHT: i32 = 50;
+const HEIGHT: i32 = 20;
 const WIDTH: i32 = 100;
-fn run<W>(w: &mut W) -> io::Result<()>
-where
-    W: io::Write,
-{
-    let mut bodies: Vec<Box<dyn Celestial>> = vec![];
+const AMOUNT: usize = 100;
+const RANGE: f32 = 600.;
+const DOTS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+
+struct Frame {
+    chars: Vec<Vec<char>>,
+    colors: Vec<Vec<Color>>,
+}
+impl Frame {
+    fn new() -> Self {
+        Frame {
+            chars: vec![vec![' '; WIDTH as usize]; HEIGHT as usize],
+            colors: vec![vec![Color::White; WIDTH as usize]; HEIGHT as usize],
+        }
+    }
+    fn set(&mut self, coord: IVec2, ch: char, color: Color) {
+        if (0..WIDTH).contains(&coord.x) && (0..HEIGHT).contains(&coord.y) {
+            self.chars[coord.y as usize][coord.x as usize] = ch;
+            self.colors[coord.y as usize][coord.x as usize] = color;
+        }
+    }
+    fn dot(&mut self, p: Vec2, color: Color) {
+        let dot = (p * vec2(2.0, 4.0)).floor().as_ivec2();
+        if (0..WIDTH * 2).contains(&dot.x) && (0..HEIGHT * 4).contains(&dot.y) {
+            let cell = ivec2(dot.x / 2, dot.y / 4);
+            let old = match self.chars[cell.y as usize][cell.x as usize] as u32 {
+                c @ 0x2800..=0x28FF => c - 0x2800,
+                _ => 0,
+            };
+            let bits = old | DOTS[(dot.y % 4) as usize][(dot.x % 2) as usize] as u32;
+            self.set(cell, char::from_u32(0x2800 + bits).unwrap(), color);
+        }
+    }
+    fn ball(&mut self, p: Vec2, r: f32, color: Color) {
+        let half = vec2(r, r / 2.0);
+        let min = (p - half).ceil().as_ivec2();
+        let max = (p + half).floor().as_ivec2();
+
+        for y in min.y..=max.y {
+            for x in min.x..=max.x {
+                let offset = (ivec2(x, y).as_vec2() - p) * vec2(1.0, 2.0);
+                let distance = offset.length();
+                if distance > r {
+                    continue;
+                }
+                let ch = match 1.0 - distance / r {
+                    d if d > 0.5 => '@',
+                    d if d > 0.3 => '#',
+                    d if d > 0.15 => '*',
+                    _ if offset.y > 0.0 => '\'',
+                    _ if offset.y < 0.0 => '.',
+                    _ => ':',
+                };
+                self.set(ivec2(x, y), ch, color);
+            }
+        }
+    }
+    fn print<W: io::Write>(&self, w: &mut W) -> io::Result<()> {
+        let mut current = None;
+        queue!(w, cursor::Hide)?;
+        for (y, (row, colors)) in self.chars.iter().zip(&self.colors).enumerate() {
+            queue!(w, cursor::MoveTo(0, y as u16))?;
+            for (&ch, &color) in row.iter().zip(colors) {
+                if ch != ' ' && current != Some(color) {
+                    queue!(w, style::SetForegroundColor(color))?;
+                    current = Some(color);
+                }
+                queue!(w, style::Print(ch))?;
+            }
+        }
+        w.flush()
+    }
+}
+// fn run<W>(w: &mut W) -> io::Result<()>
+// where
+//     W: io::Write,
+// {
+//     let mut bodies: Vec<Box<dyn Celestial>> = vec![];
+//     spawn_bodies(&mut bodies);
+//     let mut camera = Camera {
+//         pos: Vec3::splat(0.),
+//         vel: Vec3::splat(0.),
+//         rot: Vec3::splat(0.),
+//     };
+
+//     let range = 10.;
+//     remove_in_range(&mut bodies, camera.pos, range);
+
+//     println!(
+//         "{:?}",
+//         bodies.iter().map(|a| a.pos()).collect::<Vec<Vec3>>()
+//     );
+
+//     execute!(w, terminal::EnterAlternateScreen)?;
+//     loop {
+//         bodies.iter_mut().for_each(|b| {
+//             b.tick();
+//         });
+
+//         let mut screen_pos: Vec<(Vec2, f32, Look)> = bodies
+//             .iter()
+//             .filter_map(|b| {
+//                 let (p, depth) = perspective_project(b.pos(), &camera)?;
+//                 Some((normalize_coord(p), depth, b.look()))
+//             })
+//             .collect();
+//         screen_pos.sort_by(|a, b| b.1.total_cmp(&a.1));
+//         screen_pos.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+//         let mut grid = vec![vec![0u8; WIDTH as usize]; HEIGHT as usize];
+//         let mut symbols: Vec<(IVec2, char)> = Vec::new();
+//         // for y in 0..50 {
+//         //     for x in 0..100 {
+//         //         let pos = ivec2(x as i32, y as i32);
+//         //         if screen_pos.contains(&pos) {
+//         //             grid[y][x] = "#";
+//         //         }
+//         //     }
+//         // }
+//         let mut positions: Vec<(IVec2, Vec2, f32)> = Vec::new();
+//         for &(p, depth, look) in &screen_pos {
+//             let r = (look.size / depth).min(6.0);
+
+//             if r < 1.5 {
+//                 if let Some(ch) = look.symbol {
+//                     symbols.push((p.floor().as_ivec2(), ch));
+//                 } else {
+//                     let dot = (p * vec2(2.0, 4.0)).floor().as_ivec2();
+//                     if (0..WIDTH * 2).contains(&dot.x) && (0..HEIGHT * 4).contains(&dot.y) {
+//                         grid[(dot.y / 4) as usize][(dot.x / 2) as usize] |=
+//                             DOTS[(dot.y % 4) as usize][(dot.x % 2) as usize];
+//                     }
+//                 }
+//                 continue;
+//             }
+
+//             let half = vec2(r, r / 2.0);
+//             let min = (p - half).ceil().as_ivec2();
+//             let max = (p + half).floor().as_ivec2();
+
+//             for y in min.y..=max.y {
+//                 for x in min.x..=max.x {
+//                     let offset = (ivec2(x, y).as_vec2() - p) * vec2(1.0, 2.0);
+//                     let distance = offset.length();
+//                     if distance <= r && (0..WIDTH).contains(&x) && (0..HEIGHT).contains(&y) {
+//                         let intensity = 1.0 - distance / r;
+//                         positions.push((ivec2(x, y), offset.normalize_or_zero(), intensity));
+//                     }
+//                 }
+//             }
+//         }
+
+//         let c = |p: IVec2| p.x >= 0 && p.x < WIDTH && p.y >= 0 && p.y < HEIGHT;
+//         positions.retain(|p| c(p.0));
+
+//         queue!(
+//             w,
+//             style::ResetColor,
+//             terminal::Clear(ClearType::All),
+//             cursor::Hide,
+//             cursor::MoveTo(0, 0)
+//         )?;
+//         let mut chars: Vec<Vec<char>> = grid
+//             .iter()
+//             .map(|row| {
+//                 row.iter()
+//                     .map(|&b| match b {
+//                         0 => ' ',
+//                         b => char::from_u32(0x2800 + b as u32).unwrap(),
+//                     })
+//                     .collect()
+//             })
+//             .collect();
+//         for (cell, ch) in symbols {
+//             if (0..WIDTH).contains(&cell.x) && (0..HEIGHT).contains(&cell.y) {
+//                 chars[cell.y as usize][cell.x as usize] = ch;
+//             }
+//         }
+//         for (crd, dir, int) in positions {
+//             chars[crd.y as usize][crd.x as usize] = if int > 0.5 {
+//                 '@'
+//             } else if int > 0.3 {
+//                 '#'
+//             } else if int > 0.15 {
+//                 '*'
+//             } else if dir.y > 0.0 {
+//                 '\''
+//             } else if dir.y < 0.0 {
+//                 '.'
+//             } else {
+//                 ':'
+//             };
+//         }
+//         for row in chars {
+//             let line: String = row.into_iter().collect();
+//             queue!(w, style::Print(line), cursor::MoveToNextLine(1))?;
+//         }
+//         w.flush()?;
+//         sleep(Duration::from_millis(1));
+//     }
+// }
+fn run<W: io::Write>(w: &mut W) -> io::Result<()> {
+    let mut bodies = Vec::new();
     spawn_bodies(&mut bodies);
-    let mut camera = Camera {
-        pos: Vec3::splat(0.),
-        vel: Vec3::splat(0.),
-        rot: Vec3::splat(0.),
+    let camera = Camera {
+        pos: Vec3::splat(0.0),
+        vel: Vec3::splat(0.0),
+        rot: Vec3::splat(0.0),
     };
-
-    let range = 10.;
-    remove_in_range(&mut bodies, camera.pos, range);
-
-    println!(
-        "{:?}",
-        bodies.iter().map(|a| a.pos()).collect::<Vec<Vec3>>()
-    );
-
     execute!(w, terminal::EnterAlternateScreen)?;
     loop {
-        camera.rot.y += 0.02;
+        bodies.iter_mut().for_each(|b| b.tick());
 
-        let screen_pos: Vec<Vec2> = bodies
+        let visible: Vec<_> = bodies
             .iter()
-            .filter_map(|b| perspective_project(b.pos(), &camera))
-            .map(normalize_coord)
+            .filter_map(|b| {
+                let (p, depth) = perspective_project(b.pos(), &camera)?;
+                Some((b, normalize_coord(p), depth))
+            })
             .collect();
-        let mut grid = vec![vec![" "; 100]; 50];
-        // for y in 0..50 {
-        //     for x in 0..100 {
-        //         let pos = ivec2(x as i32, y as i32);
-        //         if screen_pos.contains(&pos) {
-        //             grid[y][x] = "#";
-        //         }
-        //     }
-        // }
-        let mut positions: Vec<(IVec2, Vec2, f32)> = Vec::new();
-        let r = 1.5;
-        screen_pos.iter().for_each(|p| {
-            let size = vec2(r, r / 2.0);
-            let min = (*p - size).ceil().as_ivec2();
-            let max = (*p + size).floor().as_ivec2();
-
-            for y in min.y..=max.y {
-                for x in min.x..=max.x {
-                    let offset = (ivec2(x, y).as_vec2() - *p) * vec2(1.0, 2.0);
-                    let distance = offset.length();
-                    if distance <= r {
-                        let intensity = 1.0 - distance / r;
-                        positions.push((ivec2(x, y), offset.normalize_or_zero(), intensity));
-                    }
-                }
-            }
-        });
-
-        let c = |p: IVec2| p.x >= 0 && p.x < WIDTH && p.y >= 0 && p.y < HEIGHT;
-        positions.retain(|p| c(p.0));
-        positions.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for (crd, _dir, int) in positions {
-            grid[crd.y as usize][crd.x as usize] = match int {
-                i if i > 0.75 => "@",
-                i if i > 0.5 => "#",
-                i if i > 0.25 => "+",
-                _ => ".",
-            };
+        let mut frame = Frame::new();
+        for (body, screen, depth) in visible {
+            body.draw(&mut frame, screen, depth);
         }
-
-        queue!(
-            w,
-            style::ResetColor,
-            terminal::Clear(ClearType::All),
-            cursor::Hide,
-            cursor::MoveTo(1, 1)
-        )?;
-        for row in grid {
-            queue!(w, style::Print(row.concat()), cursor::MoveToNextLine(1))?;
-        }
-        w.flush()?;
+        frame.print(w)?;
         sleep(Duration::from_millis(100));
     }
 }
 fn normalize_coord(pos: Vec2) -> Vec2 {
-    let (width, height) = (100., 50.);
     Vec2 {
-        x: (pos.x + 1.) / 2. * width,
-        y: (1. - (pos.y + 1.) / 2.) * height,
+        x: (pos.x + 1.) / 2. * WIDTH as f32,
+        y: (1. - (pos.y + 1.) / 2.) * HEIGHT as f32,
     }
 }
-fn perspective_project(pos: Vec3, camera: &Camera) -> Option<Vec2> {
+fn perspective_project(pos: Vec3, camera: &Camera) -> Option<(Vec2, f32)> {
     let near = 0.1;
     let fov = 90f32.to_radians();
     let focal = 1.0 / (fov / 2.0).tan();
@@ -106,7 +251,7 @@ fn perspective_project(pos: Vec3, camera: &Camera) -> Option<Vec2> {
     let rot = Quat::from_euler(EulerRot::YXZ, camera.rot.y, camera.rot.x, camera.rot.z);
     let cam_pos = rot.inverse() * (pos - camera.pos);
 
-    (cam_pos.z > near).then(|| vec2(cam_pos.x, cam_pos.y) / cam_pos.z * focal)
+    (cam_pos.z > near).then(|| (vec2(cam_pos.x, cam_pos.y) / cam_pos.z * focal, cam_pos.z))
 }
 
 fn random_pos(range: Vec3) -> Vec3 {
@@ -114,31 +259,47 @@ fn random_pos(range: Vec3) -> Vec3 {
     Vec3 {
         x: random_range(-x..x),
         y: random_range(-y..y),
-        z: random_range(-z..z),
+        z: random_range(5.0..z),
     }
 }
 
 fn spawn_bodies(bodies: &mut Vec<Box<dyn Celestial>>) {
-    for _ in 0..100 {
-        let pos: Vec3 = random_pos(Vec3::splat(20.));
+    for _ in 0..AMOUNT {
+        let pos: Vec3 = random_pos(Vec3::splat(RANGE));
         let mut vel = Vec3::splat(0.);
-        vel.x = 0.1;
-        bodies.push(Box::new(Star { pos, vel }));
+        vel.z = -10.;
+        let symbol = match random_range(0..15) {
+            0 => Some('+'),
+            1 => Some('✦'),
+            _ => None,
+        };
+
+        bodies.push(Box::new(Star {
+            pos,
+            vel,
+            size: 150.0,
+            color: (255, 0, 255),
+            symbol,
+        }));
     }
 }
 fn remove_in_range(bodies: &mut Vec<Box<dyn Celestial>>, origin: Vec3, range: f32) {
     bodies.retain(|b| origin.distance(b.pos()) > range);
 }
 
-trait Celestial: std::fmt::Debug {
+trait Celestial {
     fn pos(&self) -> Vec3;
     fn tick(&mut self);
+    fn draw(&self, frame: &mut Frame, screen: Vec2, depth: f32);
 }
 
 #[derive(Debug)]
 struct Star {
     pos: Vec3,
     vel: Vec3,
+    size: f32,
+    color: (u8, u8, u8),
+    symbol: Option<char>,
 }
 
 impl Celestial for Star {
@@ -146,7 +307,26 @@ impl Celestial for Star {
         self.pos
     }
     fn tick(&mut self) {
-        self.pos += self.vel
+        self.pos += self.vel;
+        if self.pos.z <= 5. {
+            self.pos.z = RANGE
+        }
+    }
+    fn draw(&self, frame: &mut Frame, screen: Vec2, depth: f32) {
+        let color = Color::Rgb {
+            r: self.color.0,
+            g: self.color.1,
+            b: self.color.2,
+        };
+        let r = (self.size / depth).min(6.0);
+
+        if r >= 1.5 {
+            frame.ball(screen, r, color);
+        } else if let Some(ch) = self.symbol {
+            frame.set(screen.floor().as_ivec2(), ch, color);
+        } else {
+            frame.dot(screen, color);
+        }
     }
 }
 
